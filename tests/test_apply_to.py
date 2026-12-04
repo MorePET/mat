@@ -9,7 +9,7 @@ Tests that apply_to() works with:
 
 import pytest
 
-from pymat import Material
+from pymat import Material, pymat_of
 
 
 class TestApplyToErrorHandling:
@@ -26,11 +26,17 @@ class TestApplyToErrorHandling:
         shape = Box(10, 10, 10)
         result = stainless.apply_to(shape)
 
-        # Should set all attributes
+        # Should set all attributes. On build123d >= 0.12 the strict
+        # ``Shape.material`` setter stores a ``FinishedMaterial`` rather
+        # than the pymat ``Material`` directly -- round-trip via the
+        # ``pymat_of`` helper, which also handles the legacy path.
         assert result is shape
-        assert shape.material == stainless
+        assert pymat_of(shape) is stainless
         assert shape.color is not None
-        assert shape.mass > 0
+        # ``shape.mass`` is a method on build123d >= 0.12 and an attribute
+        # on earlier releases; accept either form.
+        actual_mass = shape.mass() if callable(shape.mass) else shape.mass
+        assert actual_mass > 0
 
     def test_apply_to_custom_object(self):
         """Test applying material to custom object."""
@@ -160,12 +166,16 @@ class TestApplyToErrorHandling:
         shape = Box(10, 10, 10)
         stainless.s316L.electropolished.apply_to(shape)
 
-        # Should preserve full hierarchy
+        # Both ``shape.material.name`` (via ``FinishedMaterial.name`` on
+        # build123d >= 0.12, or pymat ``Material.name`` on the legacy
+        # path) and the round-tripped pymat ``Material`` carry the full
+        # hierarchy name/path.
         assert shape.material.name == "Stainless Steel 316L - Electropolished"
-        assert (
-            shape.material.path == "stainless.s316L.electropolished"
-        )  # Preserves case from TOML key
-        assert shape.mass > 0
+        pymat_m = pymat_of(shape)
+        assert pymat_m is not None
+        assert pymat_m.path == "stainless.s316L.electropolished"
+        actual_mass = shape.mass() if callable(shape.mass) else shape.mass
+        assert actual_mass > 0
 
     def test_apply_to_without_density(self):
         """Test applying material without density (no mass calculation)."""
@@ -179,7 +189,7 @@ class TestApplyToErrorHandling:
         mat.apply_to(shape)
 
         # Material should be set, but mass should be 0 or unset
-        assert shape.material == mat
+        assert pymat_of(shape) is mat
         assert shape.color is not None
         # Mass might be 0 or previous value, just shouldn't crash
 
@@ -262,7 +272,10 @@ class TestApplyToReturnValue:
         # Should allow chaining
         shape = aluminum.apply_to(Box(10, 10, 10))
 
-        assert shape.material == aluminum
+        # ``shape.material`` is a ``FinishedMaterial`` on build123d >=
+        # 0.12 and a bare pymat ``Material`` on the legacy path; round-
+        # trip via ``pymat_of`` for a version-independent assertion.
+        assert pymat_of(shape) is aluminum
         assert isinstance(shape.volume, (int, float))
 
     def test_return_value_custom_object(self):

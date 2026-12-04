@@ -75,7 +75,11 @@ class TestBasicUsage:
         steel.apply_to(box)
 
         assert box.material.name == "Steel"
-        assert box.mass > 0
+        # ``box.mass`` is a method on build123d >= 0.12 (post
+        # gumyr/build123d#1270) and a plain attribute on older releases;
+        # accept either form.
+        actual_mass = box.mass() if callable(box.mass) else box.mass
+        assert actual_mass > 0
         assert box.color is not None
 
     def test_molar_mass_from_formula(self):
@@ -466,19 +470,27 @@ class TestBuild123dIntegration:
 
         from pymat import aluminum, stainless
 
+        def mass_g(shape):
+            # build123d >= 0.12 (post gumyr/build123d#1270) exposes
+            # ``Shape.mass()`` as a method that reads density off the
+            # FinishedMaterial; older releases write the mass to a
+            # plain attribute on the shape. The call-vs-attr form is
+            # the only thing that varies -- both return grams.
+            return shape.mass() if callable(shape.mass) else shape.mass
+
         # 10x10x10 mm³ box = 1000 mm³ = 1 cm³
         steel_box = Box(10, 10, 10)
         stainless.apply_to(steel_box)
 
         # Density = 8.0 g/cm³, Volume = 1 cm³ → Mass = 8.0 g
-        assert 7.9 < steel_box.mass < 8.1
+        assert 7.9 < mass_g(steel_box) < 8.1
 
         # Aluminum box
         al_box = Box(10, 10, 10)
         aluminum.apply_to(al_box)
 
         # Density = 2.7 g/cm³ → Mass = 2.7 g
-        assert 2.6 < al_box.mass < 2.8
+        assert 2.6 < mass_g(al_box) < 2.8
 
     def test_material_visualization_colors(self):
         """

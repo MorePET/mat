@@ -23,6 +23,35 @@ from .sources import Absent, Source, resolve_path
 T = TypeVar("T")
 
 
+def _is_build123d_shape(obj: Any) -> bool:
+    """Return True when ``obj`` looks like a build123d Shape.
+
+    We need a stricter check than ``hasattr(obj, "volume") and
+    hasattr(obj, "color")``: objects whose ``__getattr__`` returns ``None``
+    for every missing attribute (common for dict-backed custom parts in
+    user code and in our own tests) would otherwise be mistakenly wrapped
+    in a ``FinishedMaterial``. Detect by importing build123d's ``Shape``
+    base when available; fall back to a value-check on ``.volume`` (a real
+    Shape reports a numeric volume) otherwise. Both branches keep this
+    purely at the shape level -- no network, no module side-effects.
+    """
+    # Preferred: isinstance check against the real base class.
+    try:
+        from build123d.topology.shape_core import Shape as _Build123dShape
+
+        return isinstance(obj, _Build123dShape)
+    except Exception:  # pragma: no cover -- build123d not installed
+        pass
+
+    # Fallback for very old build123d layouts: structural check that also
+    # rejects __getattr__-trampoline objects.
+    try:
+        volume = obj.volume
+    except Exception:
+        return False
+    return isinstance(volume, (int, float)) and hasattr(obj, "color")
+
+
 def _make_material(
     name: str,
     *,
@@ -431,12 +460,40 @@ class _MaterialInternal:
     # Application to Shapes
     # =========================================================================
 
+    def to_finished_material(self):
+        """
+        Wrap this ``Material`` as a ``bd_materials.FinishedMaterial``.
+
+        build123d 0.12 (gumyr/build123d#1270) replaced the free-form
+        ``Shape.material`` slot with a strict setter that only accepts a
+        ``FinishedMaterial``, a string naming a catalog entry, or ``None``.
+        This method produces the wrapper ``apply_to()`` now assigns on
+        build123d >= 0.12. The pymat ``Material`` is kept on
+        ``returned.material.pymat`` so consumers can recover the full
+        chemistry / nuclear / provenance surface.
+
+        Density is converted from pymat's g/cm^3 to the kg/m^3 that
+        ``bd_materials`` expects, so ``shape.mass()`` returns correct
+        values without extra bridging.
+
+        Requires ``bd_materials`` (installed transitively by
+        ``build123d >= 0.12``); raises ``RuntimeError`` otherwise.
+        """
+        from ._build123d import to_finished_material
+
+        return to_finished_material(self)
+
     def apply_to(self, obj):
         """
         Apply this material to an object.
 
-        For build123d Shapes: sets material, color, and calculates mass
-        For other objects: sets obj.material = self
+        For build123d Shapes: sets material, color, and (where supported)
+        mass. On build123d >= 0.12, the strict ``Shape.material`` setter
+        is honoured by wrapping ``self`` in a
+        ``bd_materials.FinishedMaterial`` (see ``to_finished_material``);
+        the pymat ``Material`` remains reachable through
+        ``shape.material.material.pymat`` or ``pymat.pymat_of(shape)``.
+        For other objects: sets ``obj.material = self``.
 
         Args:
             obj: Object to apply material to (build123d Shape or any object)
@@ -450,7 +507,7 @@ class _MaterialInternal:
         Example:
             # build123d Shape - full features
             crystal = Box(10, 10, 10)
-            lyso.apply_to(crystal)  # Sets: material, color, mass
+            lyso.apply_to(crystal)  # Sets: material, color, (mass)
 
             # Custom object - just material attribute
             class MyPart:
@@ -458,29 +515,63 @@ class _MaterialInternal:
             part = MyPart()
             stainless.apply_to(part)  # Sets: part.material = stainless
         """
-        # Check if object supports attribute assignment
+        # Feature-detect the build123d strict setter by looking for
+        # bd_materials (a hard dep of build123d >= 0.12). We only wrap
+        # when the object actually quacks like a build123d Shape -- a
+        # custom part is still assigned the pymat Material directly, as
+        # in the legacy path.
+        from ._build123d import HAS_BD_MATERIALS, to_finished_material
+
+        is_build123d_shape = _is_build123d_shape(obj)
+
         try:
-            obj.material = self
+            if HAS_BD_MATERIALS and is_build123d_shape:
+                # New path: build123d >= 0.12. The strict setter accepts
+                # only a FinishedMaterial / str / None. shape.color is
+                # derived from the FinishedMaterial's pbr inside
+                # build123d's setter, and shape.mass() reads density off
+                # self.material.material.density.
+                obj.material = to_finished_material(self)
+            else:
+                # Legacy path: build123d < 0.12 (or a non-build123d object).
+                # The pymat Material still lands on obj.material directly.
+                obj.material = self
         except (AttributeError, TypeError) as e:
             raise TypeError(
                 f"Cannot apply material to {type(obj).__name__}: "
                 f"object doesn't support attribute assignment ({e})"
             )
 
-        # Try build123d-specific features (color, mass calculation)
-        # Check for build123d Shape characteristics: has volume and color attributes
+        # Try build123d-specific features (color, mass calculation).
         try:
-            if hasattr(obj, "volume") and hasattr(obj, "color"):
+            if is_build123d_shape:
                 # Set color from vis scalars with alpha from transmission.
                 # Fall back to the grey default when vis.base_color is None
-                # (child nodes that haven't had a color set).
+                # (child nodes that haven't had a color set). On the new
+                # path, build123d's strict setter has already derived a
+                # colour from the FinishedMaterial.pbr; overwriting it
+                # here with the pymat-authored colour is the behaviour
+                # existing consumers rely on (vis.base_color wins).
                 color = self.vis.base_color or (0.8, 0.8, 0.8, 1.0)
                 transmission = self.vis.transmission or 0.0
                 alpha = 1.0 - transmission
                 obj.color = (*color[:3], alpha)
 
-                # Calculate mass if density is available
-                if self.properties.mechanical.density and self.properties.mechanical.density > 0:
+                # Mass handling diverges by build123d version:
+                # - build123d >= 0.12 exposes ``.mass()`` as a METHOD that
+                #   reads density off the FinishedMaterial. Assigning a
+                #   float to ``obj.mass`` would shadow the method on that
+                #   instance (``shape.mass > 0`` then compares a float, but
+                #   ``shape.mass()`` TypeErrors). Skip the assignment --
+                #   ``shape.mass()`` returns the correct value already.
+                # - build123d < 0.12 has no ``mass`` method, so an attribute
+                #   write is the only way to publish the computed mass for
+                #   downstream consumers. Keep that behaviour unchanged.
+                if (
+                    not HAS_BD_MATERIALS
+                    and self.properties.mechanical.density
+                    and self.properties.mechanical.density > 0
+                ):
                     # build123d volume is in mm³, density is g/cm³
                     # 1 cm³ = 1000 mm³, so g/mm³ = g/cm³ / 1000
                     density_g_mm3 = self.properties.mechanical.density / 1000
