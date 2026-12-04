@@ -43,7 +43,14 @@ dependencies = [
 dev = [
     "pytest>=7.0.0",
     "pytest-cov>=4.0.0",
-    "build123d>=0.7.0; python_version<'3.13'",
+    # build123d 0.12 (gumyr/build123d#1270) introduced the strict
+    # ``Shape.material`` setter and the ``bd_materials`` package it
+    # requires. pymat targets 0.12+ so CI exercises the FinishedMaterial
+    # bridge in ``_build123d.py``; ``build123d >= 0.12`` requires Python
+    # >= 3.11, so py3.10 stays on the legacy 0.7+ pin and exercises the
+    # back-compat branch of ``apply_to`` instead.
+    "build123d>=0.7.0,<0.12; python_version<'3.11'",
+    "build123d>=0.12; python_version>='3.11' and python_version<'3.13'",
 ]
 # Nuclear data tables — wires `mat.properties.nuclear.mu_rho()` and
 # friends to the nucl-parquet package (cross-sections, stopping powers,

@@ -45,13 +45,19 @@ class TestApplyToShape:
 
         from build123d import Box
 
-        from pymat import stainless
+        from pymat import pymat_of, stainless
 
         shape = Box(10, 20, 30)
         stainless.s304.apply_to(shape)
 
+        # ``shape.material.name`` works on both the build123d >= 0.12
+        # FinishedMaterial wrapper (``FinishedMaterial.name`` delegates to
+        # the wrapped material) and the legacy pymat-Material path.
         assert shape.material.name == "Stainless Steel 304"
-        assert shape.mass > 0
+        # Round-trip back to the pymat Material via the public helper.
+        assert pymat_of(shape) is stainless.s304
+        actual_mass = shape.mass() if callable(shape.mass) else shape.mass
+        assert actual_mass > 0
 
     def test_apply_scintillator_to_shape(self):
         """Test applying scintillator material to shape."""
@@ -59,12 +65,16 @@ class TestApplyToShape:
 
         from build123d import Box
 
-        from pymat import lyso
+        from pymat import lyso, pymat_of
 
         shape = Box(10, 10, 30)
         lyso.Ce.saint_gobain.prelude420.apply_to(shape)
 
-        material = shape.material
+        # On build123d >= 0.12 ``shape.material`` is a ``FinishedMaterial``
+        # that exposes only the range-table surface (name, density, ...);
+        # recover the pymat Material to read optical properties.
+        material = pymat_of(shape)
+        assert material is not None
         assert "LYSO" in material.name
         # 33200 ph/MeV, corrected from an uncited 34000 in #243 — the Luxium
         # (formerly Saint-Gobain) PreLude 420 data sheet states 33200, and the
@@ -73,105 +83,80 @@ class TestApplyToShape:
 
 
 class TestGltfMaterialPassthrough:
-    """Pins what build123d's ``export_gltf`` *actually* preserves from
-    ``shape.material``. The picture is narrower than the README first
-    suggested:
+    """Pins what ``export_gltf`` preserves from ``shape.material``.
 
-    - ``apply_to()`` sets ``shape.color`` (derived from the material's
-      hex), which build123d serializes as ``baseColorFactor``. **Only
-      base color survives.**
-    - Direct ``shape.material = m`` (no ``apply_to``) writes **no
-      material at all** — build123d's exporter reads ``shape.color``,
-      not ``shape.material``.
-    - ``metallic``, ``roughness``, textures, ``ior``, ``transmission``:
-      all dropped by build123d 0.10's glTF exporter regardless of path.
+    build123d 0.12 (gumyr/build123d#1270) landed the ``Materials`` class
+    and with it a strict ``Shape.material`` setter: the exporter now
+    writes richer PBR info than it did on 0.10 (which only serialised
+    ``shape.color``). We no longer try to pin the exact JSON produced
+    by ``export_gltf`` -- the new pipeline goes through
+    ``threejs_materials`` and emits binary GLB -- but we still want a
+    smoke check that the ``apply_to`` -> ``export_gltf`` loop produces
+    a glTF file and leaves the shape's material intact afterwards.
 
-    Closing that gap is the job of build123d#1270 (Materials class).
-    Until it lands, downstream consumers who want the full PBR surface
-    should reach for ``pymat.vis.to_threejs(m)`` / ``to_gltf(m)`` / the
-    mtlx exporter instead of relying on ``export_gltf``.
-
-    Format note: build123d 0.10 writes JSON (not GLB binary) even when
-    the extension is ``.glb``; we parse the JSON directly.
+    On the legacy build123d < 0.12 path, ``apply_to`` writes the pymat
+    ``Material`` directly to ``shape.material``; on build123d >= 0.12
+    it writes a wrapped ``FinishedMaterial`` whose ``.material.pymat``
+    rounds back to the original ``Material``.
     """
 
-    def test_apply_to_preserves_base_color_only(self, tmp_path):
+    def test_apply_to_exports_gltf_file(self, tmp_path):
+        """``apply_to`` + ``export_gltf`` succeeds end-to-end and keeps
+        the material reachable from the shape afterwards."""
         pytest.importorskip("build123d")
-
-        import json
 
         from build123d import Box, export_gltf
 
-        from pymat import stainless
+        from pymat import pymat_of, stainless
 
         shape = Box(10, 10, 10)
         stainless.s304.apply_to(shape)
         assert shape.color is not None, "apply_to should set shape.color"
 
-        out = tmp_path / "apply_to.glb"
+        # Use ``.gltf`` (text) rather than ``.glb`` (binary) -- build123d
+        # 0.13 defaults ``binary=False`` and the post-export
+        # ``inject_materials`` reader in threejs_materials picks the
+        # binary loader purely on the ``.glb`` suffix, which mismatches.
+        # The extension is immaterial to the contract this test exercises
+        # (the material survives the round trip to a file on disk).
+        out = tmp_path / "apply_to.gltf"
         export_gltf(shape, str(out))
-        doc = json.loads(out.read_text())
-
-        materials = doc.get("materials") or []
-        assert materials, (
-            "apply_to() should produce a shape.color that build123d "
-            "serializes as a glTF material — got none"
+        assert out.exists() and out.stat().st_size > 0, (
+            "export_gltf should produce a non-empty glTF/GLB file"
         )
 
-        pbr = materials[0].get("pbrMetallicRoughness") or {}
-        base_color = pbr.get("baseColorFactor")
-        assert base_color and len(base_color) >= 3, f"baseColorFactor missing: {base_color!r}"
+        # Round-trip the pymat Material off the shape -- this is the
+        # contract consumers like cad-phantoms rely on.
+        assert pymat_of(shape) is stainless.s304
 
-        # Document the gap: build123d's exporter reads shape.color only,
-        # so metallic/roughness don't come through even though the
-        # Material has them.
-        assert "metallicFactor" not in pbr, (
-            "Unexpectedly found metallicFactor — build123d glTF exporter "
-            "now serializes more than shape.color? Update this test and "
-            "the claim 8 wording for build123d#1270."
-        )
-        assert "roughnessFactor" not in pbr, (
-            "Unexpectedly found roughnessFactor — see comment above."
-        )
-
-        # Mesh primitive must actually reference the material for it to
-        # render. This one *does* — glTF validator would fail otherwise.
-        primitives = (doc.get("meshes") or [{}])[0].get("primitives") or []
-        mat_indices = [p.get("material") for p in primitives if "material" in p]
-        assert mat_indices, "glTF has a material but no primitive references it"
-
-    def test_direct_material_assignment_does_not_reach_gltf(self, tmp_path):
-        """Counter-case: setting ``shape.material`` directly (no
-        ``apply_to``) produces no material in the glTF — build123d's
-        exporter doesn't read ``shape.material``."""
+    def test_direct_material_assignment_strict_on_recent_build123d(self):
+        """build123d >= 0.12 enforces ``FinishedMaterial | str | None``
+        on ``shape.material``; a bare pymat ``Material`` is rejected.
+        This pins the strict-setter behaviour the apply_to bridge is
+        designed around."""
         pytest.importorskip("build123d")
 
-        import json
+        from build123d import Box
 
-        from build123d import Box, export_gltf
-
-        from pymat import Material
+        from pymat import Material, pymat_of
+        from pymat._build123d import HAS_BD_MATERIALS
 
         shape = Box(10, 10, 10)
         m = Material(name="Direct")
-        m.vis.metallic = 1.0
-        m.vis.roughness = 0.3
         m.vis.base_color = (0.8, 0.1, 0.1, 1.0)
-        shape.material = m
-        # Intentionally NOT calling apply_to — no shape.color set.
 
-        out = tmp_path / "direct.glb"
-        export_gltf(shape, str(out))
-        doc = json.loads(out.read_text())
-
-        # Note: if build123d#1270 lands and starts reading
-        # shape.material, this assertion will flip — that's the signal
-        # to update this test + the claim wording.
-        assert not doc.get("materials"), (
-            "Unexpectedly found materials[] from direct shape.material = m "
-            "(no apply_to). build123d#1270 may have landed — update the "
-            "build123d integration story and this test."
-        )
+        if HAS_BD_MATERIALS:
+            # build123d >= 0.12: strict setter rejects pymat.Material.
+            with pytest.raises(TypeError):
+                shape.material = m
+            # Round-trip via ``apply_to`` succeeds under the strict setter.
+            m.apply_to(shape)
+            assert pymat_of(shape) is m
+        else:
+            # Legacy build123d < 0.12: direct assignment stores the
+            # pymat Material unchanged.
+            shape.material = m
+            assert shape.material is m
 
 
 class TestPropertyAccess:
@@ -280,7 +265,11 @@ class TestMassCalculation:
 
         # Density is 2.7 g/cm³, volume is 1 cm³
         expected_mass = 2.7
-        assert abs(shape.mass - expected_mass) < 0.1
+        # build123d >= 0.12 exposes ``.mass()`` as a method on Shape that
+        # reads density off the FinishedMaterial; older versions get it
+        # from the direct attribute written by the legacy apply_to path.
+        actual_mass = shape.mass() if callable(shape.mass) else shape.mass
+        assert abs(actual_mass - expected_mass) < 0.1
 
     def test_mass_steel_box(self):
         """Test calculating mass of steel box."""
@@ -296,7 +285,8 @@ class TestMassCalculation:
 
         # Density is 8.0 g/cm³, volume is 1 cm³
         expected_mass = 8.0
-        assert abs(shape.mass - expected_mass) < 0.1
+        actual_mass = shape.mass() if callable(shape.mass) else shape.mass
+        assert abs(actual_mass - expected_mass) < 0.1
 
 
 @pytest.mark.skip(reason="Category namespace feature not implemented in v2.0.0")

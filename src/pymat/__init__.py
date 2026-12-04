@@ -46,6 +46,7 @@ from . import factories, registry, vis
 # Imported here AFTER `_lookup` is in scope (defined further down in this file)
 # AND after `registry` is imported, because the class delegates to both at
 # call-time. See the trifecta usage in tests/test_materials_registry.py.
+from ._build123d import pymat_of
 from ._registry import _Materials as _MaterialsClass  # noqa: E402
 from .core import Material
 from .enrichers import enrich_all, enrich_from_matproj, enrich_from_periodictable
@@ -103,6 +104,10 @@ __all__ = [
     "Vis",
     "VisDeltas",
     "FinishEntry",
+    # build123d >= 0.12 bridge helper (see ._build123d). Exported so
+    # consumers can recover the pymat Material from a build123d Shape
+    # whose ``.material`` is a wrapped ``FinishedMaterial``.
+    "pymat_of",
 ]
 
 # ============================================================================

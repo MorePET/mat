@@ -107,7 +107,11 @@ class TestHeadlessRender:
         m.vis.metallic = 1.0
         m.vis.roughness = 0.3
         m.vis.base_color = (0.8, 0.8, 0.8, 1.0)
-        shape.material = m
+        # build123d >= 0.12 refuses a bare pymat Material on
+        # ``shape.material``; apply_to writes a ``FinishedMaterial``
+        # bridge and sets shape.color / mass the same way the legacy
+        # direct assignment did.
+        m.apply_to(shape)
 
         glb = OUTPUT_DIR / "steel_cube.glb"
         export_gltf(shape, str(glb))
@@ -134,7 +138,7 @@ class TestHeadlessRender:
         m.vis.metallic = 0.0
         m.vis.roughness = 0.5
         m.vis.base_color = (0.8, 0.1, 0.1, 1.0)
-        shape.material = m
+        m.apply_to(shape)
 
         glb = OUTPUT_DIR / "red_sphere.glb"
         export_gltf(shape, str(glb))
@@ -160,7 +164,7 @@ class TestHeadlessRender:
         m.vis.metallic = 1.0
         m.vis.roughness = 0.2
         m.vis.base_color = (1.0, 0.84, 0.0, 1.0)
-        shape.material = m
+        m.apply_to(shape)
 
         glb = OUTPUT_DIR / "gold_cylinder.glb"
         export_gltf(shape, str(glb))
@@ -188,7 +192,7 @@ class TestHeadlessRender:
         m.vis.base_color = (0.95, 0.95, 1.0, 0.3)
         m.vis.ior = 1.52
         m.vis.transmission = 0.9
-        shape.material = m
+        m.apply_to(shape)
 
         glb = OUTPUT_DIR / "glass_sphere.glb"
         export_gltf(shape, str(glb))
@@ -210,14 +214,14 @@ class TestHeadlessRender:
         m_base.vis.metallic = 0.0
         m_base.vis.roughness = 0.7
         m_base.vis.base_color = (0.6, 0.4, 0.2, 1.0)
-        base.material = m_base
+        m_base.apply_to(base)
 
         pin = Pos(0, 0, 10) * Cylinder(3, 14)
         m_pin = Material(name="Chrome Pin")
         m_pin.vis.metallic = 1.0
         m_pin.vis.roughness = 0.1
         m_pin.vis.base_color = (0.9, 0.9, 0.9, 1.0)
-        pin.material = m_pin
+        m_pin.apply_to(pin)
 
         assembly = Compound(children=[base, pin])
 

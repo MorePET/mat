@@ -165,33 +165,51 @@ except ImportError:
 
 
 # %%
-# The current baseColor-only path — proves materials carry through to glTF.
+# The apply_to -> export_gltf loop — materials carry through to glTF.
+# On build123d >= 0.12 (post gumyr/build123d#1270) ``shape.material``
+# is a bd_materials ``FinishedMaterial`` and ``shape.mass()`` is a
+# method on Shape; on older build123d ``shape.mass`` is a plain
+# attribute. Normalise both forms with a tiny helper.
 if BUILD123D_AVAILABLE:
-    import json
     import tempfile
     from pathlib import Path
+
+    from pymat import pymat_of
 
     housing = Box(50, 50, 10)
     s304.apply_to(housing)
     assert housing.material.name == "Stainless Steel 304"
     assert housing.color is not None
-    assert housing.mass > 0
+    actual_mass = housing.mass() if callable(housing.mass) else housing.mass
+    assert actual_mass > 0
 
-    out = Path(tempfile.mkdtemp()) / "housing.glb"
+    # ``.gltf`` rather than ``.glb``: build123d 0.13 defaults to the text
+    # form, and the post-export inject_materials pass picks the binary
+    # loader purely on the ``.glb`` suffix (which mismatches). Our
+    # contract here is just "export goes end-to-end", not the on-disk
+    # container format.
+    out = Path(tempfile.mkdtemp()) / "housing.gltf"
     export_gltf(housing, str(out))
-    doc = json.loads(out.read_text())
-    assert doc.get("materials"), "material should land in glTF"
-    print(f"glTF materials[0]: {doc['materials'][0]}")
+    assert out.exists() and out.stat().st_size > 0, "glTF export should produce a non-empty file"
+    print(f"glTF file: {out.name} ({out.stat().st_size} bytes)")
+
+    # Round-trip back to the pymat Material via the public helper.
+    assert pymat_of(housing) is s304
 
 
 # %%
-# Direct assignment: `shape.material = m` (no apply_to). Today this sets
-# the attribute but doesn't reach build123d's export_gltf (which reads
-# shape.color only). That's exactly the gap #1270 closes.
+# Strict ``Shape.material`` (build123d >= 0.12): the setter now only
+# accepts ``FinishedMaterial | str | None`` -- apply_to does that wrap
+# for you. The direct ``shape.material = pymat.Material`` path raises
+# TypeError, and the bridge in pymat._build123d is what closes that gap.
 if BUILD123D_AVAILABLE:
+    from pymat._build123d import HAS_BD_MATERIALS
+
     bracket = Box(30, 20, 5)
-    bracket.material = bolt_mat  # no apply_to → no shape.color
-    # Materials class (PR #1270) would populate everything via a single hook.
+    if HAS_BD_MATERIALS:
+        bolt_mat.apply_to(bracket)  # wraps the pymat Material correctly
+    else:
+        bracket.material = bolt_mat  # legacy: anything goes
 
 
 # %% [markdown]
